@@ -264,7 +264,8 @@
         .utility-row {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
-            gap: 10px;
+            column-gap: 10px;
+            scroll-margin-block: 12px;
             margin-top: 24px;
             padding-top: 20px;
             border-top: 1px solid var(--line);
@@ -272,6 +273,17 @@
 
         .utility-row button {
             min-width: 0;
+        }
+
+        .import-error {
+            grid-column: 1 / -1;
+            color: var(--danger);
+            /* Scroll using the final spacing even under the reduced motion rule. */
+            transition-property: none;
+        }
+
+        .import-error:not(:empty) {
+            margin-top: 12px;
         }
 
         .spin-action {
@@ -296,6 +308,7 @@
             grid-area: stage;
             display: flex;
             min-width: 0;
+            overflow: clip;
             flex-direction: column;
             align-items: center;
             justify-content: center;
@@ -335,6 +348,7 @@
             font-size: clamp(1.35rem, 2.5vw, 2rem);
             font-weight: 600;
             line-height: 1.2;
+            overflow-wrap: anywhere;
             text-align: center;
         }
 
@@ -545,9 +559,10 @@
             </fieldset>
 
             <div class="utility-row" aria-label="Choice utilities">
-                <button type="button" id="importButton">Import</button>
+                <button type="button" id="importButton" aria-describedby="importError">Import</button>
                 <button type="button" id="exportButton">Export</button>
                 <button type="button" id="clearButton">Clear</button>
+                <div class="import-error" id="importError" role="alert"></div>
             </div>
         </section>
 
@@ -635,17 +650,20 @@
         const optionInput = document.getElementById('optionInput');
         const rangeForm = document.getElementById('rangeForm');
         const rangeMax = document.getElementById('rangeMax');
+        const importButton = document.getElementById('importButton');
+        const importError = document.getElementById('importError');
         const spinButton = document.getElementById('spinButton');
         const result = document.getElementById('result');
         const randomDialog = document.getElementById('randomDialog');
         const randomForm = document.getElementById('randomForm');
         const randomResult = document.getElementById('randomResult');
+        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
         let options = loadOptions();
         let wheelStyle = 'color';
-        let rotation = 0;
-        let spinning = false;
-        let spinTimer;
+        let pointerIndex = 0;
+        let spinAnimation = null;
+        let pendingImport;
 
         function cleanOption(value) {
             return value.trim().slice(0, MAX_OPTION_LENGTH);
@@ -679,6 +697,7 @@
         }
 
         function setStatus(message, isError = false) {
+            importError.textContent = '';
             result.textContent = message;
             result.dataset.tone = isError ? 'error' : '';
         }
@@ -697,13 +716,18 @@
             }
         }
 
-        function commitOptions(nextOptions, message) {
+        function commitOptions(nextOptions, { renderList = true } = {}) {
+            window.clearTimeout(pendingImport);
+            spinAnimation?.cancel();
+            pointerIndex = 0;
             options = nextOptions;
             const saved = saveOptions();
-            renderOptions();
+            if (renderList) {
+                renderOptions();
+            }
             drawWheel();
             if (saved) {
-                setStatus(message || readyMessage());
+                setStatus(readyMessage());
             }
         }
 
@@ -730,14 +754,9 @@
 
                     const nextOptions = [...options];
                     nextOptions[index] = updated;
-                    options = nextOptions;
                     input.value = updated;
                     removeButton.setAttribute('aria-label', 'Remove ' + updated);
-                    const saved = saveOptions();
-                    drawWheel();
-                    if (saved) {
-                        setStatus(readyMessage());
-                    }
+                    commitOptions(nextOptions, { renderList: false });
                 });
 
                 removeButton.type = 'button';
@@ -756,7 +775,7 @@
             choiceCount.textContent = options.length + (options.length === 1
                 ? ' choice'
                 : ' choices');
-            spinButton.disabled = spinning || options.length < 2;
+            spinButton.disabled = spinAnimation !== null || options.length < 2;
         }
 
         function drawEmptyWheel() {
@@ -788,6 +807,14 @@
             const center = canvas.width / 2;
             const radius = center - 18;
             const segmentAngle = (Math.PI * 2) / options.length;
+            const radialLabels = options.length > 12;
+            const labelRadius = radius * (radialLabels ? 0.65 : 0.58);
+            const labelWidth = radialLabels
+                ? radius * 0.32
+                : Math.min(radius * 0.62, labelRadius * segmentAngle * 0.9);
+            const fontSize = options.length <= 6
+                ? 30
+                : radialLabels ? Math.min(15, Math.floor(radius * segmentAngle / 2)) : 22;
             const colors = wheelStyle === 'roulette'
                 ? ROULETTE_SEGMENTS
                 : COLOR_SEGMENTS;
@@ -797,8 +824,8 @@
             context.translate(center, center);
 
             options.forEach((option, index) => {
-                const startAngle = POINTER_ANGLE_RADIANS - segmentAngle / 2
-                    + index * segmentAngle;
+                const labelAngle = POINTER_ANGLE_RADIANS + (index - pointerIndex) * segmentAngle;
+                const startAngle = labelAngle - segmentAngle / 2;
                 const endAngle = startAngle + segmentAngle;
                 const color = colors[index % colors.length];
 
@@ -808,30 +835,27 @@
                 context.closePath();
                 context.fillStyle = color.background;
                 context.fill();
-                context.lineWidth = 5;
+                context.lineWidth = radialLabels ? 2 : 5;
                 context.strokeStyle = '#f5f2eb';
                 context.stroke();
 
                 const label = option.length > 20
                     ? option.slice(0, 18) + '…'
                     : option;
-                const labelAngle = POINTER_ANGLE_RADIANS + index * segmentAngle;
-                const fontSize = options.length <= 6
-                    ? 30
-                    : options.length <= 12
-                        ? 22
-                        : 15;
-
                 context.save();
                 context.rotate(labelAngle);
-                context.translate(radius * 0.58, 0);
-                context.rotate(-labelAngle);
+                context.translate(labelRadius, 0);
+                if (!radialLabels) {
+                    context.rotate(-labelAngle);
+                } else if (Math.cos(labelAngle) < 0) {
+                    context.rotate(Math.PI);
+                }
                 context.fillStyle = color.text;
                 context.font = '600 ' + fontSize
                     + 'px "Space Grotesk", "Segoe UI", sans-serif';
                 context.textAlign = 'center';
                 context.textBaseline = 'middle';
-                context.fillText(label, 0, 0, radius * 0.62);
+                context.fillText(label, 0, 0, labelWidth);
                 context.restore();
             });
 
@@ -844,8 +868,9 @@
             );
         }
 
-        function setSpinning(isSpinning) {
-            spinning = isSpinning;
+        function setSpinAnimation(animation) {
+            spinAnimation = animation;
+            const isSpinning = animation !== null;
             editor.querySelectorAll('button, input').forEach(control => {
                 control.disabled = isSpinning;
             });
@@ -853,47 +878,47 @@
             canvas.setAttribute('aria-busy', String(isSpinning));
         }
 
-        function finishSpin(selectedOption) {
-            window.clearTimeout(spinTimer);
-            rotation = ((rotation % 360) + 360) % 360;
-            canvas.style.transition = 'none';
-            canvas.style.transform = 'rotate(' + rotation + 'deg)';
-            setSpinning(false);
-            setStatus('Selected: ' + selectedOption);
-        }
-
         function spinWheel() {
-            if (spinning || options.length < 2) {
+            if (spinAnimation || options.length < 2) {
                 return;
             }
 
-            const spinOptions = [...options];
+            window.clearTimeout(pendingImport);
+            const spinOptions = options;
             const selectedIndex = Math.floor(Math.random() * spinOptions.length);
-            const degreesPerSegment = 360 / spinOptions.length;
-            const pointerAngle = POINTER_ANGLE_RADIANS * 180 / Math.PI;
-            const selectedCenter = pointerAngle
-                + selectedIndex * degreesPerSegment;
-            const targetAngle = (
-                pointerAngle - selectedCenter + 360
-            ) % 360;
-            const currentAngle = ((rotation % 360) + 360) % 360;
-            const alignment = (targetAngle - currentAngle + 360) % 360;
-            const turns = 6 + Math.floor(Math.random() * 3);
-            const reducedMotion = window.matchMedia(
-                '(prefers-reduced-motion: reduce)'
-            ).matches;
-            const duration = reducedMotion ? 0 : SPIN_DURATION_MS;
+            const hadFocus = document.activeElement === spinButton;
 
-            rotation += turns * 360 + alignment;
-            setSpinning(true);
+            function finishSpin() {
+                if (spinAnimation) {
+                    setSpinAnimation(null);
+                }
+                if (options !== spinOptions) {
+                    return;
+                }
+                pointerIndex = selectedIndex;
+                drawWheel();
+                setStatus('Selected: ' + spinOptions[selectedIndex]);
+                if (hadFocus && document.activeElement === document.body) {
+                    spinButton.focus({ preventScroll: true });
+                }
+            }
+
+            if (reducedMotion.matches) {
+                finishSpin();
+                return;
+            }
+
+            const turns = 6 + Math.floor(Math.random() * 3);
+            const steps = (pointerIndex - selectedIndex + spinOptions.length) % spinOptions.length;
+            const rotation = (turns + steps / spinOptions.length) * 360;
+            const animation = canvas.animate([
+                { transform: 'rotate(0deg)' },
+                { transform: 'rotate(' + rotation + 'deg)' }
+            ], { duration: SPIN_DURATION_MS, easing: 'cubic-bezier(0.2, 0.75, 0.25, 1)' });
+            setSpinAnimation(animation);
             setStatus('Spinning…');
-            canvas.style.transition = 'transform ' + duration
-                + 'ms cubic-bezier(0.2, 0.75, 0.25, 1)';
-            canvas.style.transform = 'rotate(' + rotation + 'deg)';
-            spinTimer = window.setTimeout(
-                () => finishSpin(spinOptions[selectedIndex]),
-                duration + 40
-            );
+            // Cancelling the motion still settles the original draw unless the choices changed.
+            animation.finished.then(finishSpin, finishSpin);
         }
 
         addForm.addEventListener('submit', event => {
@@ -920,6 +945,21 @@
             optionInput.setCustomValidity('');
         });
 
+        function hasCustomChoices(choices) {
+            return choices.some((choice, index) => choice !== String(index + 1));
+        }
+
+        function replaceOptions(nextOptions, description) {
+            // Another tab may have saved a different list since this wheel opened.
+            const replacesCustomChoices = hasCustomChoices(options) || hasCustomChoices(loadOptions());
+            if (replacesCustomChoices && !window.confirm(
+                'Replace your current and saved choices with ' + description + '?'
+            )) {
+                return;
+            }
+            commitOptions(nextOptions);
+        }
+
         rangeForm.addEventListener('submit', event => {
             event.preventDefault();
             const maximum = rangeMax.valueAsNumber;
@@ -931,8 +971,9 @@
             }
 
             rangeMax.setCustomValidity('');
-            commitOptions(
-                Array.from({ length: maximum }, (_, index) => String(index + 1))
+            replaceOptions(
+                Array.from({ length: maximum }, (_, index) => String(index + 1)),
+                'numbers 1 to ' + maximum
             );
         });
 
@@ -941,6 +982,11 @@
         });
 
         spinButton.addEventListener('click', spinWheel);
+        reducedMotion.addEventListener('change', () => {
+            if (reducedMotion.matches) {
+                spinAnimation?.finish();
+            }
+        });
 
         document.querySelectorAll('input[name="wheelStyle"]').forEach(control => {
             control.addEventListener('change', event => {
@@ -949,7 +995,33 @@
             });
         });
 
-        document.getElementById('importButton').addEventListener('click', () => {
+        // A choice can have unsaved edits until its change event fires on blur.
+        optionsList.addEventListener('input', () => window.clearTimeout(pendingImport));
+
+        function parseImport(value) {
+            const text = value.trim();
+            if (text.startsWith('[')) {
+                try {
+                    return JSON.parse(text);
+                } catch {
+                    // Exports start with a quoted choice. Labels like [Blue] Ana are plain text.
+                    if (text === '[' || /^\[\s*"/.test(text)) {
+                        return null;
+                    }
+                }
+            }
+            return text.split(/[\r\n,]/);
+        }
+
+        function showImportError(message) {
+            importError.textContent = message;
+            importButton.focus({ preventScroll: true });
+            importError.parentElement.scrollIntoView({ block: 'nearest' });
+        }
+
+        importButton.addEventListener('click', () => {
+            window.clearTimeout(pendingImport);
+            importError.textContent = '';
             const value = window.prompt(
                 'Paste exported choices or choices separated by commas or new lines:'
             );
@@ -957,16 +1029,9 @@
                 return;
             }
 
-            let choices;
-            try {
-                choices = value.trimStart().startsWith('[')
-                    ? JSON.parse(value)
-                    : value.split(/[\n,]/);
-            } catch {
-                choices = value.split(/[\n,]/);
-            }
+            const choices = parseImport(value);
             if (!Array.isArray(choices) || choices.some(choice => typeof choice !== 'string')) {
-                setStatus('Import must contain a list of choices.', true);
+                showImportError('Import failed. Paste a complete export or separate choices with commas.');
                 return;
             }
 
@@ -975,15 +1040,18 @@
                 .filter(Boolean);
 
             if (imported.length === 0) {
-                setStatus('No valid choices were found.', true);
+                showImportError('Enter at least one choice to import.');
                 return;
             }
             if (imported.length > MAX_OPTIONS) {
-                setStatus('Import supports up to 100 choices.', true);
+                showImportError('Too many choices. Shorten the list to ' + MAX_OPTIONS + ' or fewer.');
                 return;
             }
 
-            commitOptions(imported);
+            // The blocking prompt can delay storage updates from other tabs until the next task.
+            pendingImport = window.setTimeout(() => {
+                replaceOptions(imported, 'the imported list');
+            }, 0);
         });
 
         document.getElementById('exportButton').addEventListener('click', () => {
