@@ -24,3 +24,7 @@ The wheel accepts up to 100 choices with up to 60 characters per choice. It save
 With Playwright and Chromium available, run `node --test tests/wheel.test.cjs`. The [tests](tests/wheel.test.cjs) cover interrupted spins, list replacement and keyboard access.
 
 [Privacy and terms](legal.html)
+
+## License
+
+Original project code and documentation are available under the [MIT License](LICENSE). Third-party materials retain their own licenses.
