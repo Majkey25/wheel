@@ -25,6 +25,10 @@ With Playwright and Chromium available, run `node --test tests/wheel.test.cjs`. 
 
 [Privacy and terms](legal.html)
 
+## Contributing
+
+Anyone can contribute. See [Contributing](CONTRIBUTING.md) for the fork-and-PR process and how to check your change.
+
 ## License
 
 Original project code and documentation are available under the [MIT License](LICENSE). Third-party materials retain their own licenses.
